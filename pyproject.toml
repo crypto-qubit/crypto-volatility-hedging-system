@@ -16,6 +16,11 @@ api = [
     "fastapi>=0.110,<1",
     "uvicorn>=0.29,<1",
 ]
+# LLM agent layer (src/agent/). Not needed for the offline demo or the tests.
+agent = [
+    "anthropic>=0.40,<1",
+    "openai>=1.40,<3",
+]
 dev = [
     "pytest>=8.0,<9",
     "ruff>=0.4,<1",
