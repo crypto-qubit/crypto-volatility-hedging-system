@@ -53,8 +53,18 @@ src/
   api/          main.py                    — FastAPI: /demo/run, /decision/state,
                                               /decision/kill-switch, /decision/review/clear,
                                               /decision/exit-check
+  agent/        tools.py                   — the eight READ-ONLY tools the model may call
+                                              (5 offline, 3 live-exchange behind a flag)
+                signal_review.py           — model second opinion BESIDE the deterministic
+                                              signal; never replaces it (see docs/agent.md)
+                chat.py                    — tool-calling strategy-advisor loop
   demo.py       run_symbol_pipeline(), main() — the offline end-to-end orchestrator
 ```
+
+`agent/` is the only package that depends on an external model, and the dependency
+runs one way: it imports from `decision/`, `regime/`, and `ingestion/`, and nothing
+in the repository imports from it. The decision path is reachable and testable with
+the package absent.
 
 ## Why the decision store is per-asset
 
