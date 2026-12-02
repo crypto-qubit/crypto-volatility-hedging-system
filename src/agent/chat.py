@@ -14,10 +14,9 @@ that is src/decision/, and the agent cannot call into it.
 
 The loop
 --------
-Each user turn runs up to MAX_TOOL_ROUNDS model/tool round-trips. The model may
-call several tools per round; every result is appended and the model is asked
-again, until it answers without requesting a tool. Hitting the cap ends the
-turn with a notice instead of looping forever.
+Each user turn runs up to MAX_TOOL_ROUNDS model/tool round-trips via
+src/agent/loop.py, which is shared with the audit and guardian entry points.
+This module supplies the tool set, the advisor prompt, and the display hooks.
 
 State
 -----
@@ -35,6 +34,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from src.agent.loop import format_tool_call, run_tool_loop, to_jsonable
 from src.agent.tools import TOOLS, dispatch_tool
 
 DEFAULT_MODEL = "claude-sonnet-4-6"
@@ -121,19 +121,6 @@ def _session_file() -> Path:
     return _REPO_ROOT / "data" / "state" / "agent_session.json"
 
 
-def _to_jsonable(value: Any) -> Any:
-    """Convert SDK response blocks into something json.dumps can take."""
-    if isinstance(value, list):
-        return [_to_jsonable(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _to_jsonable(item) for key, item in value.items()}
-    if hasattr(value, "model_dump"):
-        return _to_jsonable(value.model_dump())
-    if hasattr(value, "__dict__") and not isinstance(value, type):
-        return _to_jsonable(vars(value))
-    return value
-
-
 def load_session(path: Path | None = None) -> list[dict]:
     path = path or _session_file()
     if not path.exists():
@@ -148,54 +135,40 @@ def load_session(path: Path | None = None) -> list[dict]:
 def save_session(history: list[dict], path: Path | None = None) -> None:
     path = path or _session_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(_to_jsonable(history), indent=2), encoding="utf-8")
+    path.write_text(json.dumps(to_jsonable(history), indent=2), encoding="utf-8")
 
 
 def run_tool_rounds(client: Any, model: str, history: list[dict]) -> None:
     """
-    Drive one user turn to completion, executing tools as the model asks.
+    Run one user turn, printing text and tool calls as they happen.
 
-    Mutates `history` in place so a caller that is interrupted still holds
-    everything exchanged so far.
+    The loop itself lives in src/agent/loop.py; this adds the chat tool set, the
+    advisor prompt, and the display hooks. `history` is mutated in place.
     """
-    for round_index in range(MAX_TOOL_ROUNDS):
-        response = client.messages.create(
-            model=model,
-            max_tokens=MAX_TOKENS,
-            system=SYSTEM_PROMPT,
-            tools=TOOLS,
-            messages=history,
+
+    def show_text(text: str) -> None:
+        print(f"\nAdvisor: {text}\n")
+
+    def show_tool(name: str, arguments: dict) -> None:
+        print(f"  [{format_tool_call(name, arguments)}]", flush=True)
+
+    result = run_tool_loop(
+        client,
+        model,
+        history,
+        tools=TOOLS,
+        system=SYSTEM_PROMPT,
+        dispatch=dispatch_tool,
+        max_tokens=MAX_TOKENS,
+        max_rounds=MAX_TOOL_ROUNDS,
+        on_text=show_text,
+        on_tool=show_tool,
+    )
+
+    if result.hit_round_cap:
+        print(
+            f"\n[stopped after {MAX_TOOL_ROUNDS} tool rounds — send another message to continue]\n"
         )
-
-        for block in response.content:
-            if getattr(block, "type", None) == "text" and block.text.strip():
-                print(f"\nAdvisor: {block.text.strip()}\n")
-
-        history.append({"role": "assistant", "content": response.content})
-
-        if response.stop_reason != "tool_use":
-            return
-
-        results = []
-        for block in response.content:
-            if getattr(block, "type", None) != "tool_use":
-                continue
-            arguments = block.input or {}
-            print(f"  [{block.name}({json.dumps(arguments, default=str)})]", flush=True)
-            results.append(
-                {
-                    "type": "tool_result",
-                    "tool_use_id": block.id,
-                    "content": dispatch_tool(block.name, arguments),
-                }
-            )
-        history.append({"role": "user", "content": results})
-
-        if round_index == MAX_TOOL_ROUNDS - 1:
-            print(
-                f"\n[stopped after {MAX_TOOL_ROUNDS} tool rounds — "
-                "send another message to continue]\n"
-            )
 
 
 def main(argv: list[str] | None = None) -> int:
