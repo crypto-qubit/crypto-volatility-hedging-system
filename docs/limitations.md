@@ -82,10 +82,16 @@ stated there.
 
 `src/agent/` is a language-model layer, and nothing about the model's output has been measured.
 
-What is established: the model cannot change a decision. The signal handed to the policy engine is
-computed before the model is consulted and is never overwritten, the agent's tools are read-only,
-and `tests/test_agent_signal_review.py` asserts this against adversarial opinions. That is a
-property of the code, and it is tested.
+What is established: the model cannot change a decision by itself. The signal handed to the policy
+engine is computed before the model is consulted and is never overwritten; the only state change
+any agent can reach requires a human to run `python -m src.agent.approve` with their name; and the
+import graph is tested, so no module the model drives can reach `DecisionStore` at all. Those are
+properties of the code, and each one has a test.
+
+Note what that does *not* say. It does not say the agent is right, or that a human approving its
+proposal is a meaningful check — an approver who rubber-stamps a halt request has added a name to
+the audit log and nothing else. The gate constrains what the agent can do unilaterally. It does
+not make the agent's judgement good, and the judgement is the part that was never measured.
 
 What is *not* established:
 
@@ -99,9 +105,17 @@ What is *not* established:
   been backtested — this repository contains no backtest engine, and the trade-off framing in its
   system prompt (TWAP entry, BNB fee tiers, USDC versus BTC collateral) is the cost model the
   design assumes, not fills that were measured.
-- **Non-deterministic and unpriced.** Both entry points cost money per call and can answer
-  differently on identical input. Neither is in the test path; the suite runs offline against
-  fakes, so a green suite says nothing about live model behaviour.
+- **Non-deterministic and unpriced.** Every entry point costs money per call and can answer
+  differently on identical input. None is in the test path; the suite runs offline against fakes,
+  so a green suite says nothing about live model behaviour.
+- **The audit agent's verdict is one model's reading.** `python -m src.agent.audit` produces a
+  PASS/CONDITIONAL/FAIL per layer and an exit code, and it has never been checked against a human
+  audit of the same code. The report records which files it actually opened precisely because the
+  verdict alone should not be trusted. An APPROVED from it is not assurance.
+- **The approver check is a tripwire, not a boundary.** `proposals.py` refuses approvers named
+  "agent", "model", "claude" and so on, which stops a careless script from self-approving. Anyone
+  who can run the approve CLI can type a human-looking name. The real control is that approving is
+  a separate deliberate command no agent tool can reach.
 
 ## Option pricing uses a synthetic chain, not a live feed
 

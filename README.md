@@ -175,46 +175,74 @@ we open a hedge now"; this was the missing "now that we have one, when do we tak
 
 ## 11. LLM agent layer
 
-`src/agent/` puts a language model on top of the deterministic system for the two jobs rules are
-bad at — explaining *why* a regime looks the way it does, and arguing about which hedging strategy
-is worth backtesting. It decides nothing. The model has no tool that writes state, places an
-order, or calls into the decision engine; its whole surface is eight read-only tools.
+`src/agent/` puts a language model on top of the deterministic system for the jobs rules are bad
+at — explaining *why* a regime looks the way it does, arguing about which hedging strategy is worth
+backtesting, and reading this codebase to say what is wrong with it. It runs under one constraint:
+**nothing the model concludes becomes an action on its own.**
 
-**The boundary is the design.** `src.agent.signal_review` computes the deterministic signal first,
-then asks the model for its own read of the same market context under a strict JSON schema whose
-enums are imported from `src/decision/directional_signal.py`, so the two cannot drift apart. The
-model's answer never becomes the signal — it rides alongside, and a disagreement is *reported*
-rather than resolved or averaged away. That is the same stance this system takes toward
-disagreeing volatility estimators (Section 7): a disagreement is information.
+Four entry points, in increasing order of what they are allowed to do:
+
+| Entry point | May do |
+|---|---|
+| `python -m src.agent.chat` | advise — interactive, read-only tools |
+| `src.agent.signal_review` | give a second opinion beside the deterministic signal |
+| `python -m src.agent.audit` | verify — read every layer, run the suite, close with a verdict and an exit code |
+| `python -m src.agent.guardian` | ask — write one proposal: that hedging be halted |
+
+**The boundary is the design.** `signal_review` computes the deterministic signal first, then asks
+the model for its own read of the same market context under a strict JSON schema whose enums are
+imported from `src/decision/directional_signal.py`, so the two cannot drift apart. The model's
+answer never becomes the signal — it rides alongside, and a disagreement is *reported* rather than
+resolved or averaged away. That is the same stance this system takes toward disagreeing volatility
+estimators (Section 7): a disagreement is information.
 
 This is tested rather than asserted. `tests/test_agent_signal_review.py` feeds the reviewer
 adversarial opinions — `low_vol / RISING / 0.99` against a crashing series, `stress / FALLING /
-0.01` against a calm one — and asserts the signal handed to the policy engine is identical to the
+0.01` against the same one — and asserts the signal handed to the policy engine is identical to the
 one computed with no model at all. A hallucinated "stress" cannot open a hedge; a hallucinated
 "normal" cannot suppress one.
 
-`src.agent.chat` is the second entry point: a tool-calling loop (up to 10 model/tool round-trips
-per turn) for comparing strategies historically. Its system prompt fixes what is not the model's
-to redesign — the regime trigger already exists, option entry is priced on a 30-minute TWAP of
-traded prices rather than the mark, fees are 0.075% with BNB or 0.100% without on both legs, and a
-BTC-collateralised position is never treated as equivalent to a USDC-collateralised one, because
-BTC collateral shrinks exactly when the hedge it backs is being tested.
+**The audit agent is the one with a goal rather than a conversation.** It walks a layer map derived
+from disk (a file list in a prompt goes stale the first time a module is added), reads the source
+and tests behind each layer, runs the suite, and writes a report with PASS / CONDITIONAL / FAIL per
+layer and one verdict. Two details matter more than the report itself: coverage is recorded by the
+harness from the actual tool calls, so a layer rated PASS whose files were never opened is visible
+in the agent's own output; and the verdict is parsed from the *last* `## Verdict` section, because
+a model that muses "looks APPROVED" mid-audit and concludes otherwise would set the exit code wrong.
+
+**One write action, behind a human gate.** The guardian may ask for hedging to be halted — and only
+that. It writes a proposal with its evidence; `python -m src.agent.approve --approve <id> --by
+"Name"` is what applies it, recording `set_by="human:<name>"` in the append-only approval log. The
+agent asked; a person decided. Three asymmetries are deliberate: it can propose a **halt but never
+a resume** (a wrong halt costs a pause someone can clear, a wrong resume puts a book back in the
+market while the problem is still live); **one proposal per run**, enforced in the dispatch rather
+than the prompt; and it never learns the outcome. Structurally, `proposals.py` is the only module
+in the package that imports `DecisionStore`, and `tests/test_agent_approval_gate.py` parses the
+imports of every agent module and fails if that changes — so a future tool cannot quietly gain a
+path to state.
+
+**Two tools have side effects, each confined to the entry point that needs it.** `run_tests` runs
+`python -m pytest -q` with the argv fixed as a module constant, `shell=False`, a 600s timeout, and
+**no argument from the model reaching it** — a test passes it `{"argv": ["rm", "-rf", "/"],
+"shell": True}` and asserts the subprocess call is unchanged. `propose_kill_switch` writes one
+validated proposal record and no decision state.
 
 Security posture, each point a decision rather than a default: **network off by default**
-(`AGENT_ALLOW_NETWORK=1` to enable the three live-exchange tools; the rest of the repo runs offline
+(`AGENT_ALLOW_NETWORK=1` enables the three live-exchange tools; the rest of the repo runs offline
 and the agent layer does not quietly change that), **TLS verification on** for every outbound call,
 and a **sandboxed file reader** that resolves paths and then refuses anything outside the
 repository root, plus `.env*`, `.secrets.baseline`, `.git/`, `data/state/`, and any name containing
-"secret" or "credential". Every one of those rules has a test. Conversation history is written to
-the gitignored `data/state/agent_session.json`.
+"secret" or "credential". Sessions and proposals are written to the gitignored `data/state/`.
 
-No model output here has been evaluated for accuracy — there is no benchmark and no agreement rate
-measured over time, and the suite runs offline against fakes rather than calling a live model.
+What is **not** established: no model output here has been evaluated for accuracy — there is no
+benchmark and no agreement rate measured over time, and the suite drives every entry point against
+fakes rather than a live model. The gate constrains what the agent can do unilaterally; it does not
+make the agent's judgement good, and the judgement is the part that was never measured.
 → [`docs/agent.md`](docs/agent.md), and [`docs/limitations.md`](docs/limitations.md) applies in full.
 
 ## 12. Testing and security controls
 
-- **203 tests**, actually run as part of producing this README — see Section 13.
+- **338 tests**, actually run as part of producing this README — see Section 13.
 - `ruff check` and `ruff format --check` both pass clean.
 - `detect-secrets` baseline included (`.secrets.baseline`); CI re-scans every push and fails on
   any new, un-audited finding.
@@ -236,7 +264,7 @@ $ ruff format --check .
 67 files already formatted
 
 $ pytest -q
-203 passed, 1 skipped in ~10s
+338 passed, 3 skipped in ~6s
 
 $ python -m scripts.generate_sample_data
 [generate_sample_data] BTC: 9600 hourly bars -> data/sample/btc_hourly.csv
@@ -249,9 +277,9 @@ $ python -m src.demo
 [decision] ETH | action=WAIT | regime=normal | confidence=0.50 | policy=WAIT
 ```
 
-The one skip is `tests/test_agent_chat.py::test_main_exits_cleanly_without_an_api_key`, which
-skips when the optional `agent` extra is not installed — the agent layer's other 58 tests run
-without it, because they drive the loop and the reviewer against fakes rather than a live model.
+The three skips are the CLI guards in `tests/test_agent_{chat,audit,guardian}.py` that need the
+optional `agent` extra installed. The agent layer's other 193 tests run without it, because they
+drive every entry point against fakes rather than a live model.
 
 These are pipeline-correctness results (does the code run, produce the right *shape* of
 explainable output, on synthetic data) — not a claim about real trading performance. For real
@@ -285,10 +313,11 @@ crypto-volatility-hedging-system/
 │   ├── decision/        # signal aggregation, policy, decision engine, store
 │   ├── pricing/         # Black-Scholes pricer + synthetic option chain
 │   ├── api/             # FastAPI service
-│   ├── agent/           # LLM layer: read-only tools, signal review, chat loop
+│   ├── agent/           # LLM layer: read-only tools, shared loop, signal review,
+│   │                    #   chat / audit / guardian entry points, approval gate
 │   └── demo.py          # end-to-end offline orchestrator
 ├── sql/                 # BigQuery DDL (placeholders only, never executed here)
-├── tests/                # 203 tests
+├── tests/                # 338 tests
 ├── data/sample/          # generated synthetic OHLCV (gitignored contents optional)
 ├── docs/
 │   ├── architecture.md
