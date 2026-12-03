@@ -242,7 +242,9 @@ make the agent's judgement good, and the judgement is the part that was never me
 
 ## 12. Testing and security controls
 
-- **338 tests**, actually run as part of producing this README — see Section 13.
+- **350 tests**, actually run as part of producing this README — see Section 13.
+  347 of them pass on a bare `pip install -e ".[dev]"`; the remaining 3 are CLI guards that
+  skip until the optional `agent` extra is installed. Both numbers appear in Section 13.
 - `ruff check` and `ruff format --check` both pass clean.
 - `detect-secrets` baseline included (`.secrets.baseline`); CI re-scans every push and fails on
   any new, un-audited finding.
@@ -261,10 +263,13 @@ $ ruff check .
 All checks passed!
 
 $ ruff format --check .
-67 files already formatted
+76 files already formatted
 
-$ pytest -q
-338 passed, 3 skipped in ~6s
+$ pytest -q                                  # pip install -e ".[dev]"
+347 passed, 3 skipped in ~8s
+
+$ pytest -q                                  # pip install -e ".[dev,agent]"
+350 passed in ~8s
 
 $ python -m scripts.generate_sample_data
 [generate_sample_data] BTC: 9600 hourly bars -> data/sample/btc_hourly.csv
@@ -278,8 +283,9 @@ $ python -m src.demo
 ```
 
 The three skips are the CLI guards in `tests/test_agent_{chat,audit,guardian}.py` that need the
-optional `agent` extra installed. The agent layer's other 193 tests run without it, because they
-drive every entry point against fakes rather than a live model.
+optional `agent` extra installed — install it and the same suite reports 350 passed, 0 skipped.
+The agent layer's other 202 tests run without it, because they drive every entry point against
+fakes rather than a live model.
 
 These are pipeline-correctness results (does the code run, produce the right *shape* of
 explainable output, on synthetic data) — not a claim about real trading performance. For real
@@ -317,7 +323,7 @@ crypto-volatility-hedging-system/
 │   │                    #   chat / audit / guardian entry points, approval gate
 │   └── demo.py          # end-to-end offline orchestrator
 ├── sql/                 # BigQuery DDL (placeholders only, never executed here)
-├── tests/                # 338 tests
+├── tests/                # 350 tests
 ├── data/sample/          # generated synthetic OHLCV (gitignored contents optional)
 ├── docs/
 │   ├── architecture.md

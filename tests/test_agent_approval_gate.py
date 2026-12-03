@@ -90,6 +90,47 @@ def test_no_agent_driven_module_imports_the_decision_store(module):
     assert not any("DecisionStore" in name for name in imports)
 
 
+# Names that would let a module reach DecisionStore at runtime without ever
+# importing it in a way ast.walk() can see. The static check above is only a
+# guarantee while none of these appear: the audit agent named this exact hole.
+_DYNAMIC_IMPORT_NAMES = ("importlib", "import_module", "__import__", "exec", "eval")
+
+
+def _dynamic_import_mechanisms(path: Path) -> set[str]:
+    """Every dynamic-import or code-execution name a module can reach."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in _DYNAMIC_IMPORT_NAMES:
+            found.add(node.id)
+        elif isinstance(node, ast.Attribute) and node.attr in _DYNAMIC_IMPORT_NAMES:
+            found.add(node.attr)
+        elif isinstance(node, ast.Import):
+            found.update(a.name for a in node.names if a.name in _DYNAMIC_IMPORT_NAMES)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module in _DYNAMIC_IMPORT_NAMES:
+                found.add(node.module)
+            found.update(a.name for a in node.names if a.name in _DYNAMIC_IMPORT_NAMES)
+    return found
+
+
+@pytest.mark.parametrize(
+    "module",
+    ["tools.py", "guardian.py", "chat.py", "audit.py", "signal_review.py", "loop.py"],
+)
+def test_no_agent_driven_module_can_import_dynamically(module):
+    """
+    The static import check is worth only as much as the absence of these.
+
+    test_no_agent_driven_module_imports_the_decision_store reads import
+    statements, so importlib.import_module("src.decision.store") would satisfy
+    it and still reach the writer. Rather than try to out-parse every evasion,
+    assert the escape hatches are absent entirely: a module that cannot import
+    at runtime cannot reach the store at runtime either.
+    """
+    assert _dynamic_import_mechanisms(AGENT_DIR / module) == set()
+
+
 def test_proposals_is_the_only_writer():
     writers = [
         path.name
@@ -327,3 +368,64 @@ def test_a_proposal_missing_from_the_queue_is_refused(queue, store):
     with pytest.raises(pr.ProposalError, match="not in the queue"):
         pr.apply_approved(orphan, approval_for(orphan), store=store, path=queue)
     assert store.kill_switch is False
+
+
+# ---------------------------------------------------------------------------
+# Regression: the queue was written non-atomically
+# ---------------------------------------------------------------------------
+
+
+def test_the_queue_is_replaced_never_written_in_place(queue, monkeypatch):
+    """
+    The target file must only ever be swapped in by os.replace().
+
+    The earlier version called path.write_text(), which truncates the target
+    and then writes into it. A failure in that gap — disk full, SIGKILL —
+    leaves a half-written array, and _read_all() answers an unparseable file
+    with [], so the damage reads back as "nothing was ever proposed" rather
+    than as corruption: a proposal already applied could be enqueued and
+    applied again. Writing elsewhere and renaming removes the gap, so the
+    assertion is that the rename is what puts the data in place.
+    """
+    calls: list[tuple[str, str]] = []
+    real_replace = pr.os.replace
+
+    def recording_replace(src, dst):
+        calls.append((str(src), str(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(pr.os, "replace", recording_replace)
+    a_proposal(queue, reason="a proposal whose write must go through a rename")
+
+    assert len(calls) == 1, "the queue was written without an atomic replace"
+    src, dst = calls[0]
+    assert dst == str(queue)
+    assert src != str(queue)
+
+
+def test_a_failure_before_the_rename_leaves_the_queue_intact(queue, monkeypatch):
+    """The previous contents survive a failure at the only dangerous moment."""
+    first = a_proposal(queue, reason="the first proposal, which must survive")
+    before = queue.read_bytes()
+
+    def failing_replace(src, dst):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(pr.os, "replace", failing_replace)
+    with pytest.raises(OSError):
+        a_proposal(queue, reason="the write that fails")
+    monkeypatch.undo()
+
+    assert queue.read_bytes() == before
+    assert [p.id for p in pr.load_all(queue)] == [first.id]
+
+
+def test_a_failed_write_leaves_no_temp_file_behind(queue, monkeypatch):
+    a_proposal(queue, reason="a proposal that creates the queue file")
+
+    monkeypatch.setattr(pr.os, "replace", lambda src, dst: (_ for _ in ()).throw(OSError("nope")))
+    with pytest.raises(OSError):
+        a_proposal(queue, reason="the write that fails")
+    monkeypatch.undo()
+
+    assert list(queue.parent.glob(".agent_proposals_tmp_*")) == []

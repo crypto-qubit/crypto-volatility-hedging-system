@@ -116,6 +116,13 @@ What is *not* established:
   "agent", "model", "claude" and so on, which stops a careless script from self-approving. Anyone
   who can run the approve CLI can type a human-looking name. The real control is that approving is
   a separate deliberate command no agent tool can reach.
+- **The import invariant is static analysis, not a sandbox.** The tests assert that no
+  agent-driven module imports `DecisionStore` and that none contains a dynamic-import or
+  code-execution name (`importlib`, `__import__`, `exec`, `eval`). Together those make the
+  boundary hard to cross by accident or by a careless later edit. Neither is a sandbox: the
+  modules run in-process with full filesystem access, so code written deliberately to defeat
+  the boundary — reaching it through an already-imported module's attributes, say — would not
+  be caught. The guarantee is against drift, not against an adversary with commit access.
 
 ## Option pricing uses a synthetic chain, not a live feed
 

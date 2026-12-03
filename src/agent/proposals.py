@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -162,9 +163,30 @@ def _read_all(path: Path | None = None) -> list[dict]:
 
 
 def _write_all(records: list[dict], path: Path | None = None) -> None:
+    """
+    Replace the queue file atomically.
+
+    The same temp-file-then-os.replace() pattern DecisionStore uses, and for
+    the same reason: this file is the record of what was proposed and what was
+    already decided. A partial write would leave a half-written JSON array that
+    _read_all() cannot parse, and _read_all() answers an unparseable file with
+    an empty list — so a crash mid-write would not look like corruption, it
+    would look like an empty queue, and a proposal already applied could be
+    enqueued and applied a second time.
+    """
     path = path or queue_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(records, indent=2), encoding="utf-8")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".agent_proposals_tmp_")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(records, handle, indent=2)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _to_proposal(record: dict) -> Proposal:

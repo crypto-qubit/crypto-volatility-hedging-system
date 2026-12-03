@@ -163,6 +163,14 @@ that writes. `tests/test_agent_approval_gate.py` parses the imports of every
 agent module with `ast` and fails if that stops being true — so a future tool
 cannot quietly gain a path to state.
 
+Reading import statements is only worth as much as the absence of ways around
+them: `importlib.import_module("src.decision.store")` would satisfy that test
+and still reach the writer. So a second test asserts that no agent-driven
+module contains `importlib`, `import_module`, `__import__`, `exec` or `eval`
+at all. A module that cannot import at runtime cannot reach the store at
+runtime either. This hole was found by `src.agent.audit` reviewing this
+package, not by its author.
+
 ## The tools
 
 Offline, always available, no credentials:
