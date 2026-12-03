@@ -19,3 +19,6 @@ data/state/
 
 # Agent conversation history (src/agent/chat.py)
 data/state/agent_session.json
+
+# Local, private notes (never committed).
+*.local.md
