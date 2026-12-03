@@ -91,6 +91,10 @@ PASS / CONDITIONAL / FAIL per layer, named gaps, and one verdict — APPROVED,
 CONDITIONAL_APPROVAL, or NOT_APPROVED. The verdict sets the exit code (0, 0, 1;
 2 if no verdict could be parsed), so it works as a CI gate.
 
+A real run is committed at
+[`docs/examples/audit_20261203T083452Z.md`](examples/audit_20261203T083452Z.md), unmodified, so
+this entry point can be judged on output rather than on description.
+
 Three details that matter more than the report:
 
 **The layer map is derived from disk.** A file list in a prompt goes stale the

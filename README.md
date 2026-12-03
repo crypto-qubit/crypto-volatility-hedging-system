@@ -238,6 +238,16 @@ What is **not** established: no model output here has been evaluated for accurac
 benchmark and no agreement rate measured over time, and the suite drives every entry point against
 fakes rather than a live model. The gate constrains what the agent can do unilaterally; it does not
 make the agent's judgement good, and the judgement is the part that was never measured.
+
+**One real run is committed, findings intact.**
+[`docs/examples/audit_20261203T083452Z.md`](docs/examples/audit_20261203T083452Z.md) is the
+unmodified output of `python -m src.agent.audit` against this repository:
+CONDITIONAL_APPROVAL, 19 rounds, 37 of 57 files read. The harness-recorded coverage section shows
+the agent rating the `agent` layer without ever opening `src/agent/audit.py` — it audited itself
+without reading itself — which is exactly what that section exists to expose. Two of its findings
+were real defects in the agent layer and are fixed with regression tests; two are open and named.
+→ [`docs/examples/`](docs/examples/README.md)
+
 → [`docs/agent.md`](docs/agent.md), and [`docs/limitations.md`](docs/limitations.md) applies in full.
 
 ## 12. Testing and security controls
@@ -330,7 +340,8 @@ crypto-volatility-hedging-system/
 │   ├── validation.md
 │   ├── model-rebuild.md
 │   ├── agent.md
-│   └── limitations.md
+│   ├── limitations.md
+│   └── examples/         # a real audit-agent run, committed unmodified
 ├── assets/               # dashboard template + screenshots
 └── scripts/generate_sample_data.py
 ```
