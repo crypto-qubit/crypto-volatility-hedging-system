@@ -24,6 +24,8 @@ three independent volatility estimators, a documented stress-threshold system, a
 classifier — into a deterministic decision engine that outputs one of three actions: **HEDGE**,
 **WAIT**, or **REVIEW**, each with a human-readable rationale, a scenario analysis, and a
 persistent per-asset audit trail (anti-whipsaw suppression, sticky REVIEW state, kill switch).
+On top of that sits an LLM agent layer (Section 11) that explains and argues but decides
+nothing — the boundary between the two is enforced in code and tested adversarially.
 
 Every claim in this README is one of four kinds — statistical validation, offline synthetic
 demonstration, historical analysis, or deployable architecture — and they are never conflated.
@@ -44,7 +46,8 @@ audit-logged decision, with the disagreement itself surfaced rather than hidden.
 I designed and implemented every layer in this repository: the causal (no-lookahead) volatility
 estimators, the OHLC integrity validator, the deterministic decision engine (kill switch, sticky
 REVIEW, anti-whipsaw), the per-asset state store, the offline synthetic-data generator, the
-FastAPI service, the dashboard, and the full test suite. This is a curated extract of a larger
+FastAPI service, the dashboard, the LLM agent layer and the boundary that keeps it advisory,
+and the full test suite. This is a curated extract of a larger
 private system — see [`docs/architecture.md`](docs/architecture.md) for exactly which pieces were
 included and how they map to the production version.
 
@@ -170,9 +173,88 @@ convexity-spent monetize/roll rule, and a hard time cap) decides whether to trim
 exposed via `POST /decision/exit-check`. The entry-side decision engine only ever answers "should
 we open a hedge now"; this was the missing "now that we have one, when do we take it off" half.
 
-## 11. Testing and security controls
+## 11. LLM agent layer
 
-- **145 tests**, actually run as part of producing this README — see Section 12.
+`src/agent/` puts a language model on top of the deterministic system for the jobs rules are bad
+at — explaining *why* a regime looks the way it does, arguing about which hedging strategy is worth
+backtesting, and reading this codebase to say what is wrong with it. It runs under one constraint:
+**nothing the model concludes becomes an action on its own.**
+
+Four entry points, in increasing order of what they are allowed to do:
+
+| Entry point | May do |
+|---|---|
+| `python -m src.agent.chat` | advise — interactive, read-only tools |
+| `src.agent.signal_review` | give a second opinion beside the deterministic signal |
+| `python -m src.agent.audit` | verify — read every layer, run the suite, close with a verdict and an exit code |
+| `python -m src.agent.guardian` | ask — write one proposal: that hedging be halted |
+
+**The boundary is the design.** `signal_review` computes the deterministic signal first, then asks
+the model for its own read of the same market context under a strict JSON schema whose enums are
+imported from `src/decision/directional_signal.py`, so the two cannot drift apart. The model's
+answer never becomes the signal — it rides alongside, and a disagreement is *reported* rather than
+resolved or averaged away. That is the same stance this system takes toward disagreeing volatility
+estimators (Section 7): a disagreement is information.
+
+This is tested rather than asserted. `tests/test_agent_signal_review.py` feeds the reviewer
+adversarial opinions — `low_vol / RISING / 0.99` against a crashing series, `stress / FALLING /
+0.01` against the same one — and asserts the signal handed to the policy engine is identical to the
+one computed with no model at all. A hallucinated "stress" cannot open a hedge; a hallucinated
+"normal" cannot suppress one.
+
+**The audit agent is the one with a goal rather than a conversation.** It walks a layer map derived
+from disk (a file list in a prompt goes stale the first time a module is added), reads the source
+and tests behind each layer, runs the suite, and writes a report with PASS / CONDITIONAL / FAIL per
+layer and one verdict. Two details matter more than the report itself: coverage is recorded by the
+harness from the actual tool calls, so a layer rated PASS whose files were never opened is visible
+in the agent's own output; and the verdict is parsed from the *last* `## Verdict` section, because
+a model that muses "looks APPROVED" mid-audit and concludes otherwise would set the exit code wrong.
+
+**One write action, behind a human gate.** The guardian may ask for hedging to be halted — and only
+that. It writes a proposal with its evidence; `python -m src.agent.approve --approve <id> --by
+"Name"` is what applies it, recording `set_by="human:<name>"` in the append-only approval log. The
+agent asked; a person decided. Three asymmetries are deliberate: it can propose a **halt but never
+a resume** (a wrong halt costs a pause someone can clear, a wrong resume puts a book back in the
+market while the problem is still live); **one proposal per run**, enforced in the dispatch rather
+than the prompt; and it never learns the outcome. Structurally, `proposals.py` is the only module
+in the package that imports `DecisionStore`, and `tests/test_agent_approval_gate.py` parses the
+imports of every agent module and fails if that changes — so a future tool cannot quietly gain a
+path to state.
+
+**Two tools have side effects, each confined to the entry point that needs it.** `run_tests` runs
+`python -m pytest -q` with the argv fixed as a module constant, `shell=False`, a 600s timeout, and
+**no argument from the model reaching it** — a test passes it `{"argv": ["rm", "-rf", "/"],
+"shell": True}` and asserts the subprocess call is unchanged. `propose_kill_switch` writes one
+validated proposal record and no decision state.
+
+Security posture, each point a decision rather than a default: **network off by default**
+(`AGENT_ALLOW_NETWORK=1` enables the three live-exchange tools; the rest of the repo runs offline
+and the agent layer does not quietly change that), **TLS verification on** for every outbound call,
+and a **sandboxed file reader** that resolves paths and then refuses anything outside the
+repository root, plus `.env*`, `.secrets.baseline`, `.git/`, `data/state/`, and any name containing
+"secret" or "credential". Sessions and proposals are written to the gitignored `data/state/`.
+
+What is **not** established: no model output here has been evaluated for accuracy — there is no
+benchmark and no agreement rate measured over time, and the suite drives every entry point against
+fakes rather than a live model. The gate constrains what the agent can do unilaterally; it does not
+make the agent's judgement good, and the judgement is the part that was never measured.
+
+**One real run is committed, findings intact.**
+[`docs/examples/audit_20261203T083452Z.md`](docs/examples/audit_20261203T083452Z.md) is the
+unmodified output of `python -m src.agent.audit` against this repository:
+CONDITIONAL_APPROVAL, 19 rounds, 37 of 57 files read. The harness-recorded coverage section shows
+the agent rating the `agent` layer without ever opening `src/agent/audit.py` — it audited itself
+without reading itself — which is exactly what that section exists to expose. Two of its findings
+were real defects in the agent layer and are fixed with regression tests; two are open and named.
+→ [`docs/examples/`](docs/examples/README.md)
+
+→ [`docs/agent.md`](docs/agent.md), and [`docs/limitations.md`](docs/limitations.md) applies in full.
+
+## 12. Testing and security controls
+
+- **350 tests**, actually run as part of producing this README — see Section 13.
+  347 of them pass on a bare `pip install -e ".[dev]"`; the remaining 3 are CLI guards that
+  skip until the optional `agent` extra is installed. Both numbers appear in Section 13.
 - `ruff check` and `ruff format --check` both pass clean.
 - `detect-secrets` baseline included (`.secrets.baseline`); CI re-scans every push and fails on
   any new, un-audited finding.
@@ -182,7 +264,7 @@ we open a hedge now"; this was the missing "now that we have one, when do we tak
   repository — verified by both automated scanning and manual grep (see
   [`docs/validation.md`](docs/validation.md) for what "verified" means here).
 
-## 12. Selected verified results
+## 13. Selected verified results
 
 Ran on this exact checkout, in this order, right before writing this section:
 
@@ -191,10 +273,13 @@ $ ruff check .
 All checks passed!
 
 $ ruff format --check .
-59 files already formatted
+76 files already formatted
 
-$ pytest -q
-145 passed in ~3s
+$ pytest -q                                  # pip install -e ".[dev]"
+347 passed, 3 skipped in ~8s
+
+$ pytest -q                                  # pip install -e ".[dev,agent]"
+350 passed in ~8s
 
 $ python -m scripts.generate_sample_data
 [generate_sample_data] BTC: 9600 hourly bars -> data/sample/btc_hourly.csv
@@ -207,18 +292,25 @@ $ python -m src.demo
 [decision] ETH | action=WAIT | regime=normal | confidence=0.50 | policy=WAIT
 ```
 
+The three skips are the CLI guards in `tests/test_agent_{chat,audit,guardian}.py` that need the
+optional `agent` extra installed — install it and the same suite reports 350 passed, 0 skipped.
+The agent layer's other 202 tests run without it, because they drive every entry point against
+fakes rather than a live model.
+
 These are pipeline-correctness results (does the code run, produce the right *shape* of
 explainable output, on synthetic data) — not a claim about real trading performance. For real
 historical estimator behavior on ~72,000 hourly bars of actual BTC/ETH data (2018–2026) across 10
 known stress events, see [`docs/validation.md`](docs/validation.md) Section 2.
 
-## 13. Technology stack
+## 14. Technology stack
 
-Python ≥3.11 · pandas · numpy · scipy · FastAPI + uvicorn (optional `api` extra) · pytest · ruff ·
-detect-secrets. No cloud SDKs, no LLM API clients, and no exchange connection libraries are
-required to install or run the offline demo.
+Python ≥3.11 · pandas · numpy · scipy · FastAPI + uvicorn (optional `api` extra) · anthropic +
+openai (optional `agent` extra) · pytest · ruff · detect-secrets. No cloud SDKs and no exchange
+connection libraries are required anywhere. The LLM clients are needed only to *run* the agent
+layer against a live model — the offline demo, the full test suite, and the agent's own tests
+need neither them nor an API key.
 
-## 14. Repository structure
+## 15. Repository structure
 
 ```
 crypto-volatility-hedging-system/
@@ -237,20 +329,24 @@ crypto-volatility-hedging-system/
 │   ├── decision/        # signal aggregation, policy, decision engine, store
 │   ├── pricing/         # Black-Scholes pricer + synthetic option chain
 │   ├── api/             # FastAPI service
+│   ├── agent/           # LLM layer: read-only tools, shared loop, signal review,
+│   │                    #   chat / audit / guardian entry points, approval gate
 │   └── demo.py          # end-to-end offline orchestrator
 ├── sql/                 # BigQuery DDL (placeholders only, never executed here)
-├── tests/                # 145 tests
+├── tests/                # 350 tests
 ├── data/sample/          # generated synthetic OHLCV (gitignored contents optional)
 ├── docs/
 │   ├── architecture.md
 │   ├── validation.md
 │   ├── model-rebuild.md
-│   └── limitations.md
+│   ├── agent.md
+│   ├── limitations.md
+│   └── examples/         # a real audit-agent run, committed unmodified
 ├── assets/               # dashboard template + screenshots
 └── scripts/generate_sample_data.py
 ```
 
-## 15. Offline demo
+## 16. Offline demo
 
 Requires **no BigQuery credentials, no GCP project, no API key, no network access, no live Cloud
 Run service, and no exchange connection.**
@@ -268,7 +364,7 @@ The demo logs `OFFLINE DEMO MODE` explicitly, writes a machine-readable result t
 To run the API instead: `uvicorn src.api.main:app --reload`, then `curl -X POST
 http://localhost:8000/demo/run`.
 
-## 16. Model-rebuild case study
+## 17. Model-rebuild case study
 
 Before this system, an earlier volatility/regime implementation was deprecated after an audit
 found a genuine lookahead-bias bug (a hysteresis rule that rewrote a bar's regime label based on
@@ -277,7 +373,7 @@ written up in full — what was wrong, how it was found, what changed in this re
 test now specifically prevents the same class of bug from returning.
 → [`docs/model-rebuild.md`](docs/model-rebuild.md)
 
-## 17. Limitations
+## 18. Limitations
 
 The threshold system is a documented dummy baseline with intentional full-sample lookahead bias.
 No P&L backtest of the decision engine exists anywhere. No proven alpha, no production SLA, no
@@ -285,7 +381,7 @@ external usage, and no specific coverage percentage are claimed. Full list, with
 production-safe threshold system would actually require:
 → [`docs/limitations.md`](docs/limitations.md)
 
-## 18. Next steps
+## 19. Next steps
 
 - Replace the dummy-baseline threshold calibration with rolling/expanding-window percentiles
   (eliminates the full-sample lookahead — see `docs/limitations.md` for the exact requirements).

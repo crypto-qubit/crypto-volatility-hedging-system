@@ -53,8 +53,35 @@ src/
   api/          main.py                    — FastAPI: /demo/run, /decision/state,
                                               /decision/kill-switch, /decision/review/clear,
                                               /decision/exit-check
+  agent/        tools.py                   — the eight READ-ONLY tools the model may call
+                                              (5 offline, 3 live-exchange behind a flag)
+                loop.py                    — the tool-calling loop, shared by every
+                                              entry point: round cap, history shape,
+                                              and the tool-call record
+                signal_review.py           — model second opinion BESIDE the deterministic
+                                              signal; never replaces it (see docs/agent.md)
+                chat.py                    — advise: interactive strategy advisor
+                audit.py                   — verify: reads every layer, runs the suite
+                                              (fixed argv), closes with a verdict and
+                                              an exit code
+                guardian.py                — ask: may write ONE thing, a proposal that
+                                              hedging be halted
+                proposals.py               — the proposal queue and the approval gate.
+                                              The ONLY module here that imports
+                                              DecisionStore
+                approve.py                 — the human CLI that applies a proposal
   demo.py       run_symbol_pipeline(), main() — the offline end-to-end orchestrator
 ```
+
+`agent/` is the only package that depends on an external model, and the dependency
+runs one way: it imports from `decision/`, `regime/`, and `ingestion/`, and nothing
+in the repository imports from it. The decision path is reachable and testable with
+the package absent.
+
+Within `agent/`, the write path is deliberately narrow. Only `proposals.py` imports
+`DecisionStore`, and only `approve.py` — a human command — calls the function in it
+that writes. No module the model drives can reach either: `tests/test_agent_approval_gate.py`
+parses the imports of every agent module and fails if that changes.
 
 ## Why the decision store is per-asset
 
