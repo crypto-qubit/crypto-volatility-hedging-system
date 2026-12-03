@@ -30,6 +30,17 @@ contradicts the report in ways worth seeing:
 - It assessed test quality while leaving 16 of the 24 test files unopened,
   including `tests/test_api.py` — the only test file for the API layer it also
   rated CONDITIONAL.
+- Sharpest of the three, and the one worth reading the report for: **line 66
+  states that `tests/test_ingestion.py` covers "missing columns and no-symbol
+  error paths", and line 152 lists that same file under "Never opened".** The
+  model asserted the contents of a file it did not read.
+
+That last one is the whole argument for this mechanism in a single pair of
+lines. The claim is specific, it is plausible, and it happens to be true — the
+file does test those paths. An agent scoring its own coverage would have been
+internally consistent and still wrong, and nothing in the prose would have
+marked the sentence as unsupported. It is contradicted only because the loop
+counted.
 
 Both are visible only because the harness counts. A report that scored itself
 would have claimed full coverage, and nothing in the text would have given it
